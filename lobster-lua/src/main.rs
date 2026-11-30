@@ -1,4 +1,5 @@
-#![expect(clippy::mutable_key_type)] // Lua tables keyed by Value, and Value has a variant with interior mutability
+#![allow(clippy::needless_late_init)]
+#![allow(clippy::new_without_default)]
 
 use core::panic;
 use std::cell::RefCell;
@@ -201,6 +202,7 @@ impl std::fmt::Display for Value {
     }
 }
 
+#[expect(clippy::match_single_binding)]
 impl Value {
     fn as_fraction(&self) -> Result<Fraction, &'static str> {
         match self {
@@ -358,6 +360,28 @@ pub struct Context {
 }
 
 impl Context {
+    pub fn new() -> Self {
+        Self::new_with_output(Box::new(std::io::stdout()))
+    }
+
+    pub fn new_with_output(stdout: Box<dyn StdOut>) -> Self {
+        let globals = default_globals();
+        let mut context = Context {
+            stdout,
+            globals,
+            locals: vec![HashMap::new()],
+        };
+        let prelude_source = include_str!("prelude.lua");
+        let prelude_ast = match LobsterParser::parse(prelude_source.to_string()) {
+            Ok(ast) => ast,
+            Err(e) => {
+                panic!("{}", e.render("<prelude.lua>", prelude_source));
+            }
+        };
+        run_block(&prelude_ast, &mut context).expect("TODO");
+        context
+    }
+
     pub fn get(&self, name: &str) -> Option<Value> {
         for scope in self.locals.iter().rev() {
             if let Some(val) = scope.get(name) {
@@ -408,7 +432,7 @@ impl Context {
     pub fn dump_locals(&self) -> HashMap<String, Rc<RefCell<Value>>> {
         let mut all_the_locals = HashMap::new();
         for scope in self.locals.iter().rev() {
-            all_the_locals.extend(scope.clone().into_iter());
+            all_the_locals.extend(scope.clone());
         }
         all_the_locals
     }
@@ -469,6 +493,7 @@ fn main() {
     if args.len() < 2 {
         return;
     }
+
     let source_file;
     let run;
     match args[1].as_str() {
@@ -488,6 +513,11 @@ fn main() {
             source_file = &args[2];
             run = false;
         }
+        "repl" => {
+            DropGuard::dismiss(usage);
+            repl();
+            return;
+        }
         cmd => {
             println!("unrecognized command {cmd:?}");
             return;
@@ -506,23 +536,50 @@ fn main() {
         return;
     }
 
-    let globals = default_globals();
-    let mut context: Context = Context {
-        stdout: Box::new(std::io::stdout()),
-        globals,
-        locals: vec![HashMap::new()],
-    };
-
-    let prelude_source = include_str!("prelude.lua");
-    let prelude_ast = match LobsterParser::parse(prelude_source.to_string()) {
-        Ok(ast) => ast,
-        Err(e) => {
-            panic!("{}", e.render("<prelude.lua>", &prelude_source));
-        }
-    };
-
-    run_block(&prelude_ast, &mut context).expect("TODO");
+    let mut context = Context::new();
     run_block(&ast, &mut context).expect("TODO");
+}
+
+fn repl() {
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+
+    let mut context = Context::new();
+
+    loop {
+        write!(&mut stdout, "> ").expect("TODO");
+        stdout.flush().expect("TODO");
+
+        let mut source = String::new();
+        stdin.read_line(&mut source).expect("TODO");
+
+        let maybe_an_expr = LobsterParser::parse_expr_from_string(source.clone());
+
+        if let Ok(expr) = maybe_an_expr {
+            let res = eval(&expr, &mut context);
+            println!("{res:?}");
+            continue;
+        }
+
+        'multiline: loop {
+            match LobsterParser::parse_maybe_incomplete(source.clone()) {
+                Ok(parser::MaybeComplete::Complete(block)) => {
+                    run_block(&block, &mut context).expect("TODO");
+                    break 'multiline;
+                }
+                Ok(parser::MaybeComplete::Incomplete) => {
+                    write!(&mut stdout, ">> ").expect("TODO");
+                    stdout.flush().expect("TODO");
+
+                    stdin.read_line(&mut source).expect("TODO");
+                }
+                Err(e) => {
+                    eprintln!("{}", e.render("<stdin>", &source));
+                    break 'multiline;
+                },
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -593,12 +650,12 @@ fn run_block(stmts: &[parser::Stmt], context: &mut Context) -> Result<(), Ret> {
                 end
                 */
                 let xs = eval_multi(expr, context);
-                let f = xs.get(0).expect("TODO");
+                let f = xs.first().expect("TODO");
                 let s = xs.get(1).cloned().unwrap_or(Value::Nil);
                 let mut var = xs.get(2).cloned().unwrap_or(Value::Nil);
                 loop {
                     let vars = evaluate_function(context, vec![s.clone(), var], f.clone());
-                    var = vars.get(0).cloned().unwrap_or(Value::Nil);
+                    var = vars.first().cloned().unwrap_or(Value::Nil);
                     if var == Value::Nil {
                         break;
                     }
@@ -628,7 +685,7 @@ fn run_block(stmts: &[parser::Stmt], context: &mut Context) -> Result<(), Ret> {
 
 fn eval(expr: &parser::Expr, context: &mut Context) -> Value {
     eval_multi(expr, context)
-        .get(0)
+        .first()
         .cloned()
         .unwrap_or(Value::Nil)
 }
@@ -661,11 +718,11 @@ fn eval_multi(expr: &parser::Expr, context: &mut Context) -> Vec<Value> {
                 parser::BinOp::Or => lhs.or(rhs),
                 parser::BinOp::LShift => lhs.lshift(rhs),
                 parser::BinOp::RShift => lhs.rshift(rhs),
-                parser::BinOp::GT => lhs.gt(rhs),
-                parser::BinOp::LT => lhs.lt(rhs),
-                parser::BinOp::GEQ => lhs.geq(rhs),
-                parser::BinOp::LEQ => lhs.leq(rhs),
-                parser::BinOp::BitOR => lhs.bitor(rhs),
+                parser::BinOp::Gt => lhs.gt(rhs),
+                parser::BinOp::Lt => lhs.lt(rhs),
+                parser::BinOp::GEq => lhs.geq(rhs),
+                parser::BinOp::LEq => lhs.leq(rhs),
+                parser::BinOp::BitOr => lhs.bitor(rhs),
                 parser::BinOp::BitAnd => lhs.bitand(rhs),
                 parser::BinOp::BitXor => lhs.bitxor(rhs),
                 parser::BinOp::Equals => Ok(Value::Bool(lhs.eq(&rhs))),
@@ -685,7 +742,7 @@ fn eval_multi(expr: &parser::Expr, context: &mut Context) -> Vec<Value> {
             let function = eval(callee, context);
 
             // TODO skadhskdh: Refactor
-            let mut evaluated_args: Vec<_> = if let Some((last, first)) = args.split_last() {
+            let evaluated_args: Vec<_> = if let Some((last, first)) = args.split_last() {
                 let mut evaluated_args_inner: Vec<_> =
                     first.iter().map(|arg| eval(arg, context)).collect();
                 evaluated_args_inner.append(&mut eval_multi(last, context));
@@ -747,12 +804,22 @@ fn eval_multi(expr: &parser::Expr, context: &mut Context) -> Vec<Value> {
         parser::Expr::Length(expr) => {
             let res = eval(expr, context);
             if let Some(string) = res.try_as_str() {
-                vec![Value::Number(string.len().try_into().expect("could not cast length to i64"))]
+                vec![Value::Number(
+                    string
+                        .len()
+                        .try_into()
+                        .expect("could not cast length to i64"),
+                )]
             } else {
                 let Some(table) = res.try_as_table() else {
                     panic!("this is neither a string nor a table. It is not any long");
                 };
-                vec![Value::Number(table.len().try_into().expect("could not cast length to i64"))]
+                vec![Value::Number(
+                    table
+                        .len()
+                        .try_into()
+                        .expect("could not cast length to i64"),
+                )]
             }
         }
     }
@@ -947,7 +1014,7 @@ fn evaluate_function(
             };
 
             let mut stream = stream.borrow_mut();
-            let written = stream.write(&buf).expect("bingle my bongle");
+            let written = stream.write(buf).expect("bingle my bongle");
             vec![Value::Number(written as i64)]
         }
         Value::Builtin(Builtin::TcpStreamRead) => {
@@ -1040,7 +1107,7 @@ fn evaluate_function(
             let mut i = 0;
             while let Some(v) = t.get(&Value::Number(i)) {
                 vals.push(v);
-                i = i + 1;
+                i += 1;
             }
             vals
         }

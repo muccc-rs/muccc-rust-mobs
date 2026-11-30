@@ -89,7 +89,7 @@ where
     pub fn entries(&self) -> impl Iterator<Item = (&K, &V)> {
         let mut key = &self.table.get(&Sentinel).unwrap().next_key;
         std::iter::from_fn(move || {
-            let item = self.table.get(&key).unwrap();
+            let item = self.table.get(key).unwrap();
             let rv = key.as_real().map(|k| (k, item.value.as_ref().unwrap()));
             key = &item.next_key;
             rv
@@ -99,7 +99,7 @@ where
     pub fn next(&self, key: Option<&K>) -> Option<(&K, &V)> {
         let key = key.map_or(Sentinel, |k| Real(k.clone()));
         let next_key = &self.table.get(&key)?.next_key;
-        let item = self.table.get(&next_key)?;
+        let item = self.table.get(next_key)?;
         item.value.as_ref().map(|v| (next_key.as_real().unwrap(), v))
     }
 
@@ -108,10 +108,8 @@ where
     }
 }
 
-//#[cfg(tests)]
+#[cfg(test)]
 mod tests {
-    use std::iter;
-
     use rand::{RngExt, SeedableRng};
 
     use super::*;
@@ -143,13 +141,12 @@ mod tests {
         let mut m = LinkedHashMap::new();
         m.insert(1, "a");
         m.insert(2, "b");
-        let entries: Vec<_> = m.entries().collect();
+        let _entries: Vec<_> = m.entries().collect();
         assert_eq!(m.entries().count(), 2);
     }
 
     #[test]
     fn insert_random_things() {
-        use rand::Rng;
         use rand::seq::IndexedRandom;
 
         let insertable_things = ["a", "b", "c", "d", "e", "dingus", "67", "cucumber"];

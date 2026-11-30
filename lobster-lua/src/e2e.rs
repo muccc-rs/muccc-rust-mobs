@@ -8,23 +8,7 @@ use crate::{Context, run_block};
 fn run(source: &str) -> String {
     let ast = LobsterParser::parse(source.to_owned()).unwrap();
 
-    let globals = crate::default_globals();
-
-    let mut context: Context = Context {
-        stdout: Box::new(Vec::<u8>::new()),
-        globals,
-        locals: vec![HashMap::new()],
-    };
-
-    let prelude_source = include_str!("prelude.lua");
-    let prelude_ast = match LobsterParser::parse(prelude_source.to_string()) {
-        Ok(ast) => ast,
-        Err(e) => {
-            panic!("{}", e.render("<prelude.lua>", &prelude_source));
-        }
-    };
-
-    run_block(&prelude_ast, &mut context).expect("TODO");
+    let mut context = Context::new_with_output(Box::new(Vec::<u8>::new()));
     run_block(&ast, &mut context).expect("TODO");
 
     let stdout: Box<dyn Any> = context.stdout;

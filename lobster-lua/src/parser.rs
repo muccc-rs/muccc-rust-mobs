@@ -112,7 +112,7 @@ impl Expr {
             } => format!(
                 "(call {} {})",
                 function_name.to_s_expr(),
-                args.into_iter()
+                args.iter()
                     .map(|e| e.to_s_expr())
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -125,7 +125,7 @@ impl Expr {
                 "(meth call {} {} {})",
                 callee.to_s_expr(),
                 method_name,
-                args.into_iter()
+                args.iter()
                     .map(|e| e.to_s_expr())
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -140,7 +140,7 @@ impl Expr {
             }
             Expr::Length(expr) => {
                 format!("len({})", expr.to_s_expr())
-            },
+            }
         }
     }
 }
@@ -165,11 +165,11 @@ pub enum BinOp {
     Or,
     LShift,
     RShift,
-    GT,
-    LT,
-    GEQ,
-    LEQ,
-    BitOR,
+    Gt,
+    Lt,
+    GEq,
+    LEq,
+    BitOr,
     BitAnd,
     BitXor,
     Equals,
@@ -182,13 +182,13 @@ impl BinOp {
         match self {
             Self::Or => (10, 11),
             Self::And => (20, 21),
-            Self::GT => (30, 31),
-            Self::LT => (30, 31),
-            Self::GEQ => (30, 31),
-            Self::LEQ => (30, 31),
+            Self::Gt => (30, 31),
+            Self::Lt => (30, 31),
+            Self::GEq => (30, 31),
+            Self::LEq => (30, 31),
             Self::NotEquals => (30, 31),
             Self::Equals => (30, 31),
-            Self::BitOR => (40, 41),
+            Self::BitOr => (40, 41),
             Self::BitXor => (50, 51),
             Self::BitAnd => (60, 61),
             Self::LShift => (70, 71),
@@ -218,11 +218,11 @@ impl BinOp {
             BinOp::Or => "or",
             BinOp::LShift => "<<",
             BinOp::RShift => ">>",
-            BinOp::GT => ">",
-            BinOp::LT => "<",
-            BinOp::GEQ => ">=",
-            BinOp::LEQ => "<=",
-            BinOp::BitOR => "|",
+            BinOp::Gt => ">",
+            BinOp::Lt => "<",
+            BinOp::GEq => ">=",
+            BinOp::LEq => "<=",
+            BinOp::BitOr => "|",
             BinOp::BitAnd => "&",
             BinOp::BitXor => "~",
             BinOp::Equals => "==",
@@ -239,6 +239,13 @@ pub struct ParserError {
 }
 
 impl ParserError {
+    pub fn new(message: impl Into<String>, pos: usize) -> Self {
+        Self {
+            message: message.into(),
+            pos,
+        }
+    }
+
     pub fn render(&self, fname: &str, code: &str) -> String {
         let line_number = code[..self.pos].chars().filter(|&c| c == '\n').count() + 1;
 
@@ -257,6 +264,12 @@ impl ParserError {
 
 pub type ParseResult<T> = Result<T, ParserError>;
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MaybeComplete<T> {
+    Incomplete,
+    Complete(T),
+}
+
 fn is_block_terminator(tok: &Token) -> bool {
     matches!(
         tok,
@@ -271,10 +284,9 @@ fn is_block_terminator(tok: &Token) -> bool {
 impl LobsterParser {
     pub fn parse(source: String) -> ParseResult<Vec<Stmt>> {
         let mut tokenizer = Tokenizer::new(source);
-        let (current_tok, current_pos) = tokenizer.next_token().map_err(|e| ParserError {
-            message: e.message,
-            pos: e.pos,
-        })?; // anchor: yagEGIQ2
+        let (current_tok, current_pos) = tokenizer
+            .next_token()
+            .map_err(|e| ParserError::new(e.message, e.pos))?; // anchor: yagEGIQ2
         let mut this = Self {
             current_tok,
             current_pos,
@@ -285,46 +297,67 @@ impl LobsterParser {
         if this.current_tok == Token::EOF {
             Ok(res)
         } else {
-            Err(ParserError {
-                message: format!("Expected EOF, found {:?}", this.current_tok),
-                pos: this.current_pos,
-            })
+            Err(ParserError::new(
+                format!("Expected EOF, found {:?}", this.current_tok),
+                this.current_pos,
+            ))
         }
     }
 
-    pub fn parse_expr_from_string(source: String) -> ParseResult<Expr> {
+    pub fn parse_maybe_incomplete(source: String) -> ParseResult<MaybeComplete<Vec<Stmt>>> {
         let mut tokenizer = Tokenizer::new(source);
-        let (current_tok, current_pos) = tokenizer.next_token().map_err(|e| ParserError {
-            message: e.message,
-            pos: e.pos,
-        })?; // anchor: yagEGIQ2
+        let (current_tok, current_pos) = tokenizer
+            .next_token()
+            .map_err(|e| ParserError::new(e.message, e.pos))?; // anchor: yagEGIQ2
         let mut this = Self {
             current_tok,
             current_pos,
             tokenizer,
         };
 
-        let res = this.parse_expr()?.ok_or_else(|| ParserError {
-            message: "not an expression".to_string(),
-            pos: 0,
-        })?;
+        let res = this.parse_block();
+        match (res, &this.current_tok) {
+            (Ok(r), Token::EOF) => Ok(MaybeComplete::Complete(r)),
+            (Err(_), Token::EOF) => Ok(MaybeComplete::Incomplete),
+            (Err(e), _) => Err(e),
+            (Ok(_), _) => Err(ParserError::new(
+                format!("Expected EOF, found {:?}", this.current_tok),
+                this.current_pos,
+            )),
+        }
+    }
+
+    pub fn parse_expr_from_string(source: String) -> ParseResult<Expr> {
+        let mut tokenizer = Tokenizer::new(source);
+        let (current_tok, current_pos) = tokenizer
+            .next_token()
+            .map_err(|e| ParserError::new(e.message, e.pos))?; // anchor: yagEGIQ2
+        let mut this = Self {
+            current_tok,
+            current_pos,
+            tokenizer,
+        };
+
+        let res = this
+            .parse_expr()?
+            .ok_or_else(|| ParserError::new("not an expression", 0))?;
         if this.current_tok == Token::EOF {
             Ok(res)
         } else {
-            Err(ParserError {
-                message: format!("Expected EOF, found {:?}", this.current_tok),
-                pos: this.current_pos,
-            })
+            Err(ParserError::new(
+                format!("Expected EOF, found {:?}", this.current_tok),
+                this.current_pos,
+            ))
         }
     }
 
     fn advance(&mut self) -> ParseResult<()> {
-        println!("advance");
-        let (current_tok, current_pos) = self.tokenizer.next_token().map_err(|e| ParserError {
-            message: e.message,
-            pos: e.pos,
-        })?; // anchor: yagEGIQ2
-        println!("current_tok: {:?}", current_tok);
+        // println!("advance");
+        let (current_tok, current_pos) = self
+            .tokenizer
+            .next_token()
+            .map_err(|e| ParserError::new(e.message, e.pos))?; // anchor: yagEGIQ2
+        // println!("current_tok: {:?}", current_tok);
         self.current_pos = current_pos;
         self.current_tok = current_tok;
         Ok(())
@@ -374,11 +407,11 @@ impl LobsterParser {
             Token::Keyword(Keyword::Or) => Some(BinOp::Or),
             Token::LShift => Some(BinOp::LShift),
             Token::RShift => Some(BinOp::RShift),
-            Token::Gt => Some(BinOp::GT),
-            Token::Lt => Some(BinOp::LT),
-            Token::GtEqual => Some(BinOp::GEQ),
-            Token::LtEqual => Some(BinOp::LEQ),
-            Token::Pipe => Some(BinOp::BitOR),
+            Token::Gt => Some(BinOp::Gt),
+            Token::Lt => Some(BinOp::Lt),
+            Token::GtEqual => Some(BinOp::GEq),
+            Token::LtEqual => Some(BinOp::LEq),
+            Token::Pipe => Some(BinOp::BitOr),
             Token::Ampersand => Some(BinOp::BitAnd),
             Token::Tilde => Some(BinOp::BitXor),
             Token::DoubleEqualsSign => Some(BinOp::Equals),
@@ -393,10 +426,10 @@ impl LobsterParser {
             Token::Keyword(Keyword::Function) => {
                 self.advance()?;
                 let Token::Ident(function_name) = self.current_tok.clone() else {
-                    return Err(ParserError {
-                        message: "Function name must be an identifier!".to_string(),
-                        pos: self.current_pos,
-                    });
+                    return Err(ParserError::new(
+                        "Function name must be an identifier!",
+                        self.current_pos,
+                    ));
                 };
                 self.advance()?;
                 self.expect(&Token::ParOpen)?;
@@ -439,10 +472,10 @@ impl LobsterParser {
             Token::Keyword(Keyword::For) => {
                 self.advance()?;
                 let Token::Ident(name) = self.current_tok.clone() else {
-                    return Err(ParserError {
-                        message: "For loop variable name must be an identifier!".to_string(),
-                        pos: self.current_pos,
-                    });
+                    return Err(ParserError::new(
+                        "For loop variable name must be an identifier!",
+                        self.current_pos,
+                    ));
                 };
                 self.advance()?;
 
@@ -450,10 +483,7 @@ impl LobsterParser {
                 while self.current_tok == Token::Comma {
                     self.advance()?;
                     let Token::Ident(name) = self.current_tok.clone() else {
-                        return Err(ParserError {
-                            message: "expected variable name".to_string(),
-                            pos: self.current_pos,
-                        });
+                        return Err(ParserError::new("expected variable name", self.current_pos));
                     };
                     self.advance()?;
                     names.push(name);
@@ -534,20 +564,14 @@ impl LobsterParser {
                 self.advance()?;
                 let mut idents = Vec::new();
                 let Token::Ident(ident) = self.current_tok.clone() else {
-                    return Err(ParserError {
-                        message: "expected variable name".to_string(),
-                        pos: self.current_pos,
-                    });
+                    return Err(ParserError::new("expected variable name", self.current_pos));
                 };
                 idents.push(LeftExpr::Var(ident));
                 self.advance()?;
                 while self.current_tok == Token::Comma {
                     self.advance()?;
                     let Token::Ident(ident) = self.current_tok.clone() else {
-                        return Err(ParserError {
-                            message: "expected variable name".to_string(),
-                            pos: self.current_pos,
-                        });
+                        return Err(ParserError::new("expected variable name", self.current_pos));
                     };
                     idents.push(LeftExpr::Var(ident));
                 }
@@ -580,10 +604,10 @@ impl LobsterParser {
                         while self.current_tok == Token::Comma {
                             self.advance()?;
                             let Token::Ident(ident) = self.current_tok.clone() else {
-                                return Err(ParserError {
-                                    message: "expected variable name".to_string(),
-                                    pos: self.current_pos,
-                                });
+                                return Err(ParserError::new(
+                                    "expected variable name",
+                                    self.current_pos,
+                                ));
                             };
                             self.advance()?;
                             idents.push(LeftExpr::Var(ident));
@@ -638,10 +662,10 @@ impl LobsterParser {
                     _ => panic!("unexpected token"),
                 }*/
             }
-            tok => Err(ParserError {
-                message: format!("weird statement start: {tok:?}"),
-                pos: self.current_pos,
-            }),
+            tok => Err(ParserError::new(
+                format!("weird statement start: {tok:?}"),
+                self.current_pos,
+            )),
         }
     }
 
@@ -651,10 +675,10 @@ impl LobsterParser {
             self.advance()?;
             Ok(())
         } else {
-            Err(ParserError {
-                message: format!("Expected {tok:?}, got {:?}", self.current_tok),
-                pos: self.current_pos,
-            })
+            Err(ParserError::new(
+                format!("Expected {tok:?}, got {:?}", self.current_tok),
+                self.current_pos,
+            ))
         }
     }
 
@@ -664,10 +688,10 @@ impl LobsterParser {
             self.advance()?;
             Ok(())
         } else {
-            Err(ParserError {
-                message: format!("Expected {message}, got {:?}", self.current_tok),
-                pos: self.current_pos,
-            })
+            Err(ParserError::new(
+                format!("Expected {message}, got {:?}", self.current_tok),
+                self.current_pos,
+            ))
         }
     }
 
@@ -702,10 +726,10 @@ impl LobsterParser {
             Token::Hash => {
                 self.advance()?;
                 let expr = self.parse_atomic_expr()?;
-                let expr = expr.ok_or(ParserError {
-                    message: "expected expression after length operator".to_string(),
-                    pos: self.current_pos,
-                })?;
+                let expr = expr.ok_or(ParserError::new(
+                    "expected expression after length operator",
+                    self.current_pos,
+                ))?;
                 Expr::Length(Box::new(expr))
             }
             Token::StringLiteral(s) => {
@@ -735,10 +759,7 @@ impl LobsterParser {
                 }
                 self.expect(&Token::ParClose)?;
 
-                let body = match self.parse_block() {
-                    Ok(val) => val,
-                    Err(err) => return Err(err.into()),
-                };
+                let body = self.parse_block()?;
                 self.expect(&Token::Keyword(Keyword::End))?;
 
                 Expr::FunctionDef { arguments, body }
@@ -765,10 +786,10 @@ impl LobsterParser {
                             let expr = self.parse_expr()?.expect("TODO");
                             if self.current_tok == Token::Equals {
                                 let Expr::Var(key) = expr else {
-                                    return Err(ParserError {
-                                        message: "list key must be an identifier".to_string(),
-                                        pos: expr_pos,
-                                    });
+                                    return Err(ParserError::new(
+                                        "list key must be an identifier",
+                                        expr_pos,
+                                    ));
                                 };
                                 self.advance()?;
                                 let value = self.parse_expr()?.expect("TODO");
@@ -784,13 +805,10 @@ impl LobsterParser {
                         Token::Comma => self.advance()?,
                         Token::BraceClose => break,
                         _ => {
-                            return Err(ParserError {
-                                message: format!(
-                                    "Expected Comma or BraceClose, got {:?}",
-                                    self.current_tok
-                                ),
-                                pos: self.current_pos,
-                            });
+                            return Err(ParserError::new(
+                                format!("Expected Comma or BraceClose, got {:?}", self.current_tok),
+                                self.current_pos,
+                            ));
                         }
                     }
                 }
@@ -800,14 +818,17 @@ impl LobsterParser {
             _ => return Ok(None),
         };
 
-        eprintln!("expr {expr:?} — {:?}", self.current_tok);
+        // eprintln!("expr {expr:?} — {:?}", self.current_tok);
         loop {
             match self.current_tok {
                 Token::Dot => {
                     self.advance()?;
                     let table = expr;
                     let Token::Ident(index) = self.current_tok.clone() else {
-                        panic!("PANIKK");
+                        return Err(ParserError::new(
+                            format!("Expected identifier, got {:?}", self.current_tok),
+                            self.current_pos,
+                        ));
                     };
                     self.advance()?;
                     expr = Expr::TableIndex {
@@ -819,7 +840,13 @@ impl LobsterParser {
                     // colon
                     self.advance()?;
                     let Token::Ident(method_name) = self.current_tok.clone() else {
-                        todo!("Expected method name after colon");
+                        return Err(ParserError::new(
+                            format!(
+                                "Expected identifier after colon, got {:?}",
+                                self.current_tok
+                            ),
+                            self.current_pos,
+                        ));
                     };
                     self.advance()?;
                     self.expect(&Token::ParOpen)?;
@@ -907,7 +934,12 @@ impl LobsterParser {
     fn parse_argument(&mut self) -> ParseResult<String> {
         let arg = match &self.current_tok {
             Token::Ident(name) => name.clone(),
-            _ => panic!("Expected identifier, got {:?}", self.current_tok),
+            _ => {
+                return Err(ParserError::new(
+                    format!("Expected identifier, got {:?}", self.current_tok),
+                    self.current_pos,
+                ));
+            }
         };
         self.advance()?;
         Ok(arg)

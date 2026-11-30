@@ -5,8 +5,7 @@ fn check_parse_error(code: &str, expected_err: &Expect) {
     let result = LobsterParser::parse(code.to_owned());
 
     let mut result = result
-        .err()
-        .expect("we want an error, we did not get it")
+        .expect_err("we want an error, we did not get it")
         .render("test.lua", code);
     result.push('\n');
     expected_err.assert_eq(&result);
